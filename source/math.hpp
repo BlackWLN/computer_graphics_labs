@@ -15,6 +15,11 @@ constexpr float pi = 3.14159265358979323846f;
 // градусы превращаем в радианы (в интерфейсе все в градусах, а sin/cos хотят радианы)
 inline float radians(float degrees) { return degrees * pi / 180.0f; }
 
+// двумерный вектор нужен для текстурных координат (u, v)
+struct Vec2 {
+	float x = 0.0f, y = 0.0f;
+};
+
 struct Vec3 {
 	float x = 0.0f, y = 0.0f, z = 0.0f;
 };

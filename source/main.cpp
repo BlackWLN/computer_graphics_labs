@@ -17,7 +17,7 @@ namespace {
 constexpr int32_t default_window_width = 1280;
 constexpr int32_t default_window_height = 720;
 
-constexpr char default_window_title[] = "КГ ЛР1 — Параллелепипед (вариант 3)";
+constexpr char default_window_title[] = "КГ ЛР3 — Текстурирование (вариант 3)"; // [наша правка] название окна
 
 GLFWwindow* glfw_window;
 

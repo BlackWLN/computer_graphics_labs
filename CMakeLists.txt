@@ -13,7 +13,7 @@ add_executable(${PROJECT_NAME}
 # пути к шейдерам и шрифту зашиваем в программу, чтобы ее можно было запускать из любой папки
 target_compile_definitions(${PROJECT_NAME} PRIVATE
 	SHADER_DIR="${CMAKE_SOURCE_DIR}/shaders"
-	ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets"
+	ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets" # там же лежат шрифт и текстуры (assets/textures)
 )
 
 if(LINUX)
@@ -59,6 +59,14 @@ FetchContent_Declare(
 	GIT_TAG v1.92.9
 )
 
+# stb_image - библиотека из одного заголовка, читает png, jpg, bmp, tga и другие картинки.
+# у нее нет своего cmake, поэтому ниже просто добавляем папку в include
+FetchContent_Declare(
+	stb
+	GIT_REPOSITORY https://github.com/nothings/stb.git
+	GIT_TAG d14d46f6b44456eb88beac58cba833a4135d4c89
+)
+
 find_package(Vulkan REQUIRED)
 
 set(GLFW_LIBRARY_TYPE STATIC)
@@ -71,6 +79,7 @@ FetchContent_MakeAvailable(
 	vk-bootstrap
 	VulkanMemoryAllocator
 	imgui
+	stb
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
@@ -80,7 +89,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 	GPUOpen::VulkanMemoryAllocator
 )
 
-target_include_directories(${PROJECT_NAME} PRIVATE ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_include_directories(${PROJECT_NAME} PRIVATE ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${stb_SOURCE_DIR})
 target_sources(${PROJECT_NAME} PRIVATE
 	${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
 	${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp

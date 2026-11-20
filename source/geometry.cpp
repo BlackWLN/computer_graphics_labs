@@ -59,7 +59,7 @@ void edgeVectors(const ParallelepipedParams& p, Vec3& ea, Vec3& eb, Vec3& ec) {
 }
 
 // главная функция: вершины граней (для заливки) и ребер (для линий)
-Mesh buildParallelepiped(const ParallelepipedParams& p, ColorMode mode) {
+Mesh buildParallelepiped(const ParallelepipedParams& p, ColorMode mode, bool fit_uv) {
 	Vec3 ea, eb, ec;
 	edgeVectors(p, ea, eb, ec);
 
@@ -111,7 +111,8 @@ Mesh buildParallelepiped(const ParallelepipedParams& p, ColorMode mode) {
 	};
 
 	Mesh mesh;
-	mesh.triangles.reserve(36);
+	mesh.vertices.reserve(24);
+	mesh.indices.reserve(36);
 
 	for (const auto& face : faces) {
 		int q[4] = {face[0], face[1], face[2], face[3]};
@@ -128,27 +129,94 @@ Mesh buildParallelepiped(const ParallelepipedParams& p, ColorMode mode) {
 		}
 		n = math::normalize(n);
 
-		// грань = 2 треугольника: (0,1,2) и (0,2,3).
-		// вершины не общие между гранями, потому что у каждой грани своя нормаль
-		// (поэтому вершин 6 * 6 = 36, а не 8)
-		const int order[6] = {0, 1, 2, 0, 2, 3};
-		for (int k : order) {
-			mesh.triangles.push_back({corners[q[k]], n, colorOf(q[k])});
+		// текстурные координаты: раскладываем грань на плоскости.
+		// берем в плоскости грани две перпендикулярные оси: u вдоль первой стороны, v поперек.
+		// u и v считаем как скалярное произведение (расстояние от угла q0 вдоль оси),
+		// поэтому на косой грани картинка не перекашивается. v берем с минусом: в картинке
+		// строки идут сверху вниз, а наша ось "вверх по грани" смотрит в другую сторону
+		// у грани два ребра из угла q0. вдоль u берем то, которое лежит ближе к горизонтали (меньше смотрит вверх),
+		// иначе на боковых гранях кирпичи и доски лягут набок
+		const Vec3 side_a = math::normalize(corners[q[1]] - corners[q[0]]);
+		const Vec3 side_b = math::normalize(corners[q[3]] - corners[q[0]]);
+		Vec3 axis_u = std::fabs(side_b.y) < std::fabs(side_a.y) ? side_b : side_a;
+		Vec3 axis_v = math::cross(n, axis_u);
+		// если ось v смотрит вниз, картинка получится вверх ногами - разворачиваем обе оси на 180 градусов
+		if (axis_v.y < -1e-4f) {
+			axis_u = axis_u * -1.0f;
+			axis_v = axis_v * -1.0f;
+		}
+
+		// грань = 4 вершины и 2 треугольника: (0,1,2) и (0,2,3).
+		// вершины не общие между гранями, потому что у каждой грани своя нормаль и свои uv
+		// (поэтому вершин 6 * 4 = 24, а не 8)
+		math::Vec2 uvs[4];
+		for (int k = 0; k < 4; ++k) {
+			const Vec3 from_corner = corners[q[k]] - corners[q[0]];
+			uvs[k] = {
+				math::dot(from_corner, axis_u) * texture_repeat_per_unit,
+				-math::dot(from_corner, axis_v) * texture_repeat_per_unit,
+			};
+		}
+
+		// режим "растянуть": вместо повтора картинки укладываем всю ее на грань целиком.
+		// для этого находим, в какие границы попали uv четырех углов, и растягиваем их на [0, 1]
+		if (fit_uv) {
+			float min_u = uvs[0].x, max_u = uvs[0].x, min_v = uvs[0].y, max_v = uvs[0].y;
+			for (const math::Vec2& uv : uvs) {
+				min_u = std::min(min_u, uv.x); max_u = std::max(max_u, uv.x);
+				min_v = std::min(min_v, uv.y); max_v = std::max(max_v, uv.y);
+			}
+			for (math::Vec2& uv : uvs) {
+				uv.x = (uv.x - min_u) / std::max(max_u - min_u, 1e-5f);
+				uv.y = (uv.y - min_v) / std::max(max_v - min_v, 1e-5f);
+			}
+		}
+
+		const uint32_t first = uint32_t(mesh.vertices.size());
+		for (int k = 0; k < 4; ++k) {
+			mesh.vertices.push_back({corners[q[k]], n, colorOf(q[k]), uvs[k]});
+		}
+		const uint32_t order[6] = {0, 1, 2, 0, 2, 3};
+		for (uint32_t k : order) {
+			mesh.indices.push_back(first + k);
 		}
 	}
 
-	// 12 ребер: соединяем углы, у которых номера отличаются ровно одним битом
+	// 12 ребер: соединяем углы, у которых номера отличаются ровно одним битом.
+	// теперь ребра тоже с индексами: 8 углов в вершинах и 24 номера в индексах
 	const Vec3 edge_color{0.05f, 0.05f, 0.07f};
+	for (int i = 0; i < 8; ++i) {
+		mesh.edge_vertices.push_back({corners[i], {}, edge_color});
+	}
 	for (int i = 0; i < 8; ++i) {
 		for (int bit = 1; bit < 8; bit <<= 1) {
 			const int j = i | bit;
 			if (j != i) {
-				mesh.edges.push_back({corners[i], {}, edge_color});
-				mesh.edges.push_back({corners[j], {}, edge_color});
+				mesh.edge_indices.push_back(uint32_t(i));
+				mesh.edge_indices.push_back(uint32_t(j));
 			}
 		}
 	}
 
+	return mesh;
+}
+
+// пол: один большой квадрат, смотрит вверх (нормаль +y).
+// порядок вершин такой, чтобы сверху они шли против часовой стрелки, иначе пол отсечется как задняя грань
+Mesh buildFloor(float half_size) {
+	const Vec3 up{0.0f, 1.0f, 0.0f};
+	const Vec3 white{1.0f, 1.0f, 1.0f};
+	const float s = half_size;
+
+	// uv считаем так же, как у параллелепипеда: одна текстура на 1 / texture_repeat_per_unit единиц
+	auto corner = [&](float x, float z) {
+		const math::Vec2 uv{x * texture_repeat_per_unit, z * texture_repeat_per_unit};
+		return Vertex{{x, 0.0f, z}, up, white, uv};
+	};
+
+	Mesh mesh;
+	mesh.vertices = {corner(-s, -s), corner(-s, s), corner(s, s), corner(s, -s)};
+	mesh.indices = {0, 1, 2, 0, 2, 3};
 	return mesh;
 }
 
@@ -211,6 +279,77 @@ std::vector<Vertex> trajectoryLines(const TrajectoryParams& p, Vec3 color, int s
 		prev = cur;
 	}
 	return lines;
+}
+
+// лабораторная 2
+
+std::vector<Vertex> buildCube() {
+	// 6 граней: нормаль и два вектора вдоль грани (u, v). u x v должно совпадать с нормалью,
+	// тогда обход вершин идет против часовой стрелки, если смотреть снаружи
+	struct Face { Vec3 n, u, v; };
+	const Face faces[6] = {
+		{{1, 0, 0},  {0, 1, 0},  {0, 0, 1}},
+		{{-1, 0, 0}, {0, 0, 1},  {0, 1, 0}},
+		{{0, 1, 0},  {0, 0, 1},  {1, 0, 0}},
+		{{0, -1, 0}, {1, 0, 0},  {0, 0, 1}},
+		{{0, 0, 1},  {1, 0, 0},  {0, 1, 0}},
+		{{0, 0, -1}, {0, 1, 0},  {1, 0, 0}},
+	};
+
+	std::vector<Vertex> out;
+	out.reserve(36);
+	const Vec3 white{1.0f, 1.0f, 1.0f};
+	for (const Face& f : faces) {
+		// 4 угла грани, потом два треугольника (0,1,2) и (0,2,3)
+		const Vec3 c[4] = {
+			f.n * 0.5f - f.u * 0.5f - f.v * 0.5f,
+			f.n * 0.5f + f.u * 0.5f - f.v * 0.5f,
+			f.n * 0.5f + f.u * 0.5f + f.v * 0.5f,
+			f.n * 0.5f - f.u * 0.5f + f.v * 0.5f,
+		};
+		const int order[6] = {0, 1, 2, 0, 2, 3};
+		for (int k : order) {
+			out.push_back({c[k], f.n, white});
+		}
+	}
+	return out;
+}
+
+std::vector<Vertex> coneLines(Vec3 position, Vec3 direction, float angle_deg, float length, Vec3 color) {
+	const Vec3 dir = math::normalize(direction);
+
+	// два вектора, перпендикулярные направлению: они задают плоскость основания конуса
+	Vec3 helper{0.0f, 1.0f, 0.0f};
+	if (std::fabs(dir.y) > 0.99f) {
+		helper = {1.0f, 0.0f, 0.0f};
+	}
+	const Vec3 side = math::normalize(math::cross(dir, helper));
+	const Vec3 up = math::cross(side, dir);
+
+	// радиус основания: tg(угла) * длина
+	const float radius = std::tan(math::radians(angle_deg)) * length;
+	const Vec3 base_center = position + dir * length;
+
+	std::vector<Vertex> out;
+	const int segments = 24;
+	Vec3 prev = base_center + side * radius;
+	for (int i = 1; i <= segments; ++i) {
+		const float a = 2.0f * math::pi * float(i) / float(segments);
+		const Vec3 cur = base_center + (side * std::cos(a) + up * std::sin(a)) * radius;
+		// кусочек окружности основания
+		out.push_back({prev, {}, color});
+		out.push_back({cur, {}, color});
+		// каждый 3-й раз - образующая от вершины конуса до основания
+		if (i % 3 == 0) {
+			out.push_back({position, {}, color});
+			out.push_back({cur, {}, color});
+		}
+		prev = cur;
+	}
+	// ось конуса
+	out.push_back({position, {}, color});
+	out.push_back({base_center, {}, color});
+	return out;
 }
 
 } // namespace geometry
