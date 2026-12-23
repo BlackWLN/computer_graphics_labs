@@ -1,66 +1,90 @@
-# 🌋 Vulkan Starter App
+# Компьютерная графика
 
-## Getting started
+[ЛР1 — Параллелепипед](https://github.com/BlackWLN/computer_graphics_labs/tree/lab1) · [ЛР2 — Камера и освещение](https://github.com/BlackWLN/computer_graphics_labs/tree/lab2) · [ЛР3 — Текстурирование](https://github.com/BlackWLN/computer_graphics_labs/tree/lab3) · [ЛР4 — Тени](https://github.com/BlackWLN/computer_graphics_labs/tree/lab4)
 
-You need C++ compiler, Vulkan SDK and CMake installed before you can build this project.
+![Сцена четвёртой лабораторной](screenshots/lab4-circus.png)
 
-This project uses C++20 standard and thus requires either of those compilers:
-- GCC 10.X
-- Clang 10
-- Microsoft Visual Studio 2019
+# Лабораторная работа №4 — Наложение теней
 
-This is officially tested on *Windows* and *GNU/Linux platforms*, no *macOS* support yet.
-If you have a working macOS solution of this code, consider submitting a PR so others
-can build this example code without a hassle!
+Сцена на Vulkan, GLFW и ImGui продолжает лабораторную №3. Перед рисованием на экран солнце и выбранный прожектор записывают глубину в отдельные текстуры через Vulkan 1.3 Dynamic Rendering. Оба прохода используют один конвейер с единственным вершинным шейдером. У солнца ортографическая проекция и матрица LookAt. У прожектора перспективная проекция с углом обзора, равным удвоенному внешнему углу конуса. Основной фрагментный шейдер читает обе карты как `sampler2DShadow` через сэмплер с `VK_COMPARE_OP_LESS` и применяет результат к свету соответствующего источника.
 
-<ins>**1. Downloading the repository**</ins>
+## Запуск на macOS
 
-Start by cloning the repository with `git clone --depth 1 https://github.com/vladeemerr/vulkan-starter-app`
-
-This repository does not contain any submodules, it utilizes CMake's `FetchContent` feature instead.
-
-<ins>**2. Configuring the project**</ins>
-
-Run either one of the CMake lines to download dependencies and configure the project:
+Из корневой папки проекта в Terminal:
 
 ```bash
-cmake --preset debug       # for GNU/Linux (GCC/Clang)
-cmake --preset msvc-debug  # for Windows (Visual Studio 2019)
-cmake --preset mingw-debug # for Windows (MinGW)
+source "$HOME/VulkanSDK/1.4.363.0/setup-env.sh" && cmake --preset debug && cmake --build build-debug --parallel 4 && ./build-debug/vulkan-starter-app
 ```
 
-If you wish to build in `release` mode, change `debug` to `release`.
+При первой настройке понадобятся Xcode Command Line Tools, CMake, Ninja и Vulkan SDK. Укажи путь к установленной версии SDK. Зависимости скачиваются во время первой конфигурации.
 
-If changes are made (added/removed files), or if you want to regenerate project files, rerun the command above.
+## Демонстрация на защите
 
-<ins>**3. Building**</ins>
+1. В «Карте теней (ЛР4)» выключи и включи «Тени от солнца». Проверь силуэт вращающейся Помни на полу. Измени сторону ортографической области и сдвиг глубины солнца. Площадь показывается под ползунком.
+2. Выключи тени солнца и оставь «Тени от прожектора». В разделе «Прожекторы» передвинь первый источник или измени внешний угол конуса. Его тень на полу пересчитывается в реальном времени.
+3. Включи обе карты. Джекс, Зубл, Рибон и Кейн стоят полукругом за Помни. Стены, рамы и постеры находятся в 3D и участвуют в освещении. Галочка «Стены и постеры» находится в разделе «Текстуры».
 
-To build the project, use the line below. You are most likely using `debug` preset, so
-the directory that will eventually contain your build files is named `build-debug`.
+Два постера взяты из открытой галереи сериала. Изображения принадлежат GLITCH Productions. [Страница сериала](https://www.glitchprod.com/digital-circus).
 
-Likewise for `release` that directory will be named `build-release`
+---
 
-Run one those commands, depending on which preset you chose:
+# Лабораторная работа №3 — Текстурирование
+
+## Условие
+
+**Вариант 3 — параллелепипед** (объекты из предыдущей работы).
+
+Работа сделана поверх лабораторной №2 (камера и освещение по Блинну-Фонгу): текстура становится альбедо поверхности, а свет считается так же, как раньше.
+
+Нужно загрузить изображения с диска, сделать из них текстуры и наложить на объекты по текстурным координатам вершин. У вершин, кроме позиции и нормали, есть текстурные координаты. Свойства всех объектов (матрица, цвет, материал для блика) лежат в одном динамическом uniform-буфере, вершинные и индексные буферы переведены в видеопамять через staging-буфер. Используются Vulkan, GLFW и ImGui.
+
+Выполнены основное задание и дополнительные задания:
+
+1. Одиннадцать текстур (персонажи Помни, Джекс, Зубл, Рибон и Кейн, а также кирпич, дерево, мрамор, плитка, лава и чёрно-белая клетка), выбор текстуры для фигуры и для пола в интерфейсе. У каждого материала свой набор дескрипторов.
+2. Нетривиальное сэмплирование у параллелепипеда: волна искажает текстурные координаты, одна и та же картинка читается три раза по разным координатам, цвет пульсирует. Всё зависит от времени и включается push-константой.
+
+3. Specular и emissive текстуры (оценка 5): карта блика и карта свечения на тех же координатах. У материалов без карт вместо них служебная текстура 1x1 с одним чёрным пикселем, блика и свечения у них нет. Карты есть у Помни, мрамора, лавы и клетки.
+
+Дополнительно: картинка комнаты рисуется фоном за сценой, картинка с персонажем растягивается на каждую грань параллелепипеда, а в разделе «Дополнительные объекты» можно добавлять (до 16) и удалять еще параллелепипеды, выбирая каждому текстуру, положение, масштаб и вращение.
+
+## Что нужно установить
+
+- C++20-компилятор (clang, gcc или MSVC)
+- CMake 3.20+ и Ninja
+- [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) версии **1.4.321 или новее**
+
+На macOS:
+```bash
+xcode-select --install
+brew install cmake ninja
+# Vulkan SDK ставится установщиком с сайта LunarG (с галочкой "System Global Installation"),
+# затем в ~/.zshrc добавить:
+source ~/VulkanSDK/<версия>/setup-env.sh
+```
+
+GLFW, ImGui, vk-bootstrap, VMA и stb_image скачиваются автоматически при первой сборке, нужен интернет.
+
+## Сборка и запуск
 
 ```bash
-cmake --build build-debug --parallel # for debug
-cmake --build build-release --parallel # for release
+git clone https://github.com/BlackWLN/computer_graphics_labs.git
+cd computer_graphics_labs
+git switch lab3
+
+cmake --preset debug
+cmake --build build-debug --parallel
+./build-debug/vulkan-starter-app
 ```
 
-### Running
+На Windows с Visual Studio: `cmake --preset msvc-debug`, затем `cmake --build build-debug`. Исполняемый файл будет в `build-debug/Debug/`.
 
-`build-*` directory will contain the executable in one of the subdirectories after successful build.
+Текстуры лежат в `assets/textures`. Кирпич, дерево, мрамор, плитку и лаву можно сгенерировать заново: `python3 tools/generate_textures.py`. Помни, фон, клетку и карты блика и свечения делает `python3 tools/prepare_pomni_textures.py` из картинок в `tools/source_images` (нужны numpy и pillow).
 
-For `msvc-{debug|release}` builds output subdirectory is set to `Debug` or `Release` respectively.
-For other configurations output subdirectory is set to `vulkan-starter-app`.
+## Управление
 
-**Make sure your working directory is set to the project root!**
-Project root is where this README file resides. Otherwise, the
-code responsible for loading shaders or other resources from files will fail,
-because relative paths are used.
+- Камера как в ЛР2: левая кнопка мыши по сцене поворачивает, WASD ходить, Q/E вниз и вверх, колесо вперёд и назад.
+- Раздел «Текстуры»: выпадающий список для фигуры (в сцене с маятниками для грузиков) и для пола, галочки «Фон-картинка» и «Растянуть картинку на каждую грань», яркость и пульсация свечения.
+- Нетривиальное сэмплирование включается галочкой в том же разделе, лучше всего видно на текстуре «Лава».
+- Свет (рассеянный, направленный, точечные источники и прожекторы) и материал настраиваются в разделах «Свет», «Точечные источники», «Прожекторы», «Материал и пол». Остальные параметры (проекция, форма, траектория, цвет) - в той же панели «Параметры».
 
-### Compiling shaders
-
-`CMakeLists.txt` has a build recipe for compiling shader files
-along with an application. Look for a comment in this file to see
-how to compile your shaders.
+Проект основан на [стартовом коде преподавателя](https://github.com/vladeemerr/vulkan-starter-app).
