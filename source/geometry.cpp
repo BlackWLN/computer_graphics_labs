@@ -203,10 +203,10 @@ Mesh buildParallelepiped(const ParallelepipedParams& p, ColorMode mode, bool fit
 
 // пол: один большой квадрат, смотрит вверх (нормаль +y).
 // порядок вершин такой, чтобы сверху они шли против часовой стрелки, иначе пол отсечется как задняя грань
-Mesh buildFloor(float half_size) {
+Mesh buildFloor(float half_width, float back, float front) {
 	const Vec3 up{0.0f, 1.0f, 0.0f};
 	const Vec3 white{1.0f, 1.0f, 1.0f};
-	const float s = half_size;
+	const float s = half_width;
 
 	// uv считаем так же, как у параллелепипеда: одна текстура на 1 / texture_repeat_per_unit единиц
 	auto corner = [&](float x, float z) {
@@ -215,8 +215,31 @@ Mesh buildFloor(float half_size) {
 	};
 
 	Mesh mesh;
-	mesh.vertices = {corner(-s, -s), corner(-s, s), corner(s, s), corner(s, -s)};
-	mesh.indices = {0, 1, 2, 0, 2, 3};
+	mesh.vertices = {corner(-s, back), corner(-s, front), corner(s, front), corner(s, back)};
+	// Сверху и снизу одни и те же UV. На нижней грани меняется порядок обхода.
+	constexpr float thickness = 0.2f;
+	for (uint32_t i = 0; i < 4; ++i) {
+		Vertex bottom = mesh.vertices[i];
+		bottom.position.y = -thickness;
+		bottom.normal = {0, -1, 0};
+		mesh.vertices.push_back(bottom);
+	}
+	mesh.indices = {0, 1, 2, 0, 2, 3,  4, 6, 5, 4, 7, 6};
+	for (uint32_t i = 0; i < 4; ++i) {
+		const uint32_t j = (i + 1) % 4;
+		const Vec3 a = mesh.vertices[i].position;
+		const Vec3 b = mesh.vertices[j].position;
+		const Vec3 down{0, -thickness, 0};
+		const Vec3 normal = math::normalize(math::cross(down, b - a));
+		const uint32_t first = uint32_t(mesh.vertices.size());
+		const float u = math::length(b - a) * texture_repeat_per_unit;
+		const float v = thickness * texture_repeat_per_unit;
+		mesh.vertices.push_back({a, normal, white, {0, 0}});
+		mesh.vertices.push_back({a + down, normal, white, {0, v}});
+		mesh.vertices.push_back({b + down, normal, white, {u, v}});
+		mesh.vertices.push_back({b, normal, white, {u, 0}});
+		mesh.indices.insert(mesh.indices.end(), {first, first+1, first+2, first, first+2, first+3});
+	}
 	return mesh;
 }
 
@@ -309,7 +332,11 @@ std::vector<Vertex> buildCube() {
 		};
 		const int order[6] = {0, 1, 2, 0, 2, 3};
 		for (int k : order) {
-			out.push_back({c[k], f.n, white});
+			const Vec3 horizontal = std::fabs(f.u.y) < 0.5f ? f.u : f.v * -1.0f;
+			const Vec3 vertical = math::cross(f.n, horizontal);
+			const math::Vec2 uv{math::dot(c[k], horizontal) + 0.5f,
+			                    0.5f - math::dot(c[k], vertical)};
+			out.push_back({c[k], f.n, white, uv});
 		}
 	}
 	return out;

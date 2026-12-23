@@ -17,7 +17,7 @@ namespace {
 constexpr int32_t default_window_width = 1280;
 constexpr int32_t default_window_height = 720;
 
-constexpr char default_window_title[] = "КГ ЛР3 — Текстурирование (вариант 3)"; // [наша правка] название окна
+constexpr char default_window_title[] = "КГ ЛР4 — Наложение теней";
 
 GLFWwindow* glfw_window;
 

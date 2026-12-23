@@ -7,11 +7,14 @@
 layout(set = 0, binding = 0) uniform SceneUniforms {
 	mat4 view;
 	mat4 projection;
+	mat4 sun_view_projection;
+	mat4 spot_view_projection;
 	vec4 camera_pos;  // xyz - где стоит камера
 	vec4 dir_light;   // xyz - направление НА направленный свет, w - включен ли он
 	vec4 dir_color;   // rgb - цвет, a - яркость
 	vec4 ambient;     // rgb - цвет рассеянного света, a - яркость
 	vec4 counts;      // x - сколько точечных, y - сколько прожекторов, z - освещение вкл/выкл
+	vec4 shadow;
 } scene;
 
 // данные объекта (набор 1). это динамический uniform буфер: в нем лежит массив структур,
@@ -22,7 +25,7 @@ layout(set = 1, binding = 0) uniform ObjectUniforms {
 	vec4 color;       // альбедо - цвет объекта
 	vec4 specular;    // rgb - цвет блика, a - коэффициент блика (shininess)
 	vec4 params;      // x - умножать ли на цвета вершин, y - яркость свечения, z - пульсация свечения (0/1),
-	                  // w - 1: это фон-картинка на весь экран
+	                  // w - дополнительная подсветка декора
 } object;
 
 // то, что лежит в вершинном буфере (см. Vertex в geometry.hpp)
@@ -38,17 +41,6 @@ layout(location = 2) out vec3 v_world;
 layout(location = 3) out vec2 v_uv;
 
 void main() {
-	// фон-картинка: четырехугольник сразу в координатах экрана, без матриц. глубина почти 1 - он
-	// всегда позади всего остального
-	if (object.params.w > 0.5) {
-		gl_Position = vec4(in_position.xy, 0.99999, 1.0);
-		v_world = vec3(0.0);
-		v_normal = vec3(0.0, 0.0, 1.0);
-		v_color = vec3(1.0);
-		v_uv = in_uv;
-		return;
-	}
-
 	// локальные координаты -> мир (model) -> камера (view) -> экран (projection)
 	vec4 world = object.model * vec4(in_position, 1.0);
 	gl_Position = scene.projection * scene.view * world;

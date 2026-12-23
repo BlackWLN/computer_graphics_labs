@@ -65,7 +65,7 @@ Mesh buildParallelepiped(const ParallelepipedParams& p, ColorMode mode, bool fit
 constexpr float texture_repeat_per_unit = 0.5f;
 
 // пол для лр3: квадрат со стороной 2*half_size в плоскости y = 0, смотрит вверх
-Mesh buildFloor(float half_size);
+Mesh buildFloor(float half_width, float back, float front);
 
 // цвет из hsv (оттенок, насыщенность, яркость от 0 до 1) в rgb
 math::Vec3 hsv(float h, float s, float v);
