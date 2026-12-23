@@ -213,4 +213,90 @@ std::vector<Vertex> trajectoryLines(const TrajectoryParams& p, Vec3 color, int s
 	return lines;
 }
 
+// лабораторная 2
+
+std::vector<Vertex> buildCube() {
+	// 6 граней: нормаль и два вектора вдоль грани (u, v). u x v должно совпадать с нормалью,
+	// тогда обход вершин идет против часовой стрелки, если смотреть снаружи
+	struct Face { Vec3 n, u, v; };
+	const Face faces[6] = {
+		{{1, 0, 0},  {0, 1, 0},  {0, 0, 1}},
+		{{-1, 0, 0}, {0, 0, 1},  {0, 1, 0}},
+		{{0, 1, 0},  {0, 0, 1},  {1, 0, 0}},
+		{{0, -1, 0}, {1, 0, 0},  {0, 0, 1}},
+		{{0, 0, 1},  {1, 0, 0},  {0, 1, 0}},
+		{{0, 0, -1}, {0, 1, 0},  {1, 0, 0}},
+	};
+
+	std::vector<Vertex> out;
+	out.reserve(36);
+	const Vec3 white{1.0f, 1.0f, 1.0f};
+	for (const Face& f : faces) {
+		// 4 угла грани, потом два треугольника (0,1,2) и (0,2,3)
+		const Vec3 c[4] = {
+			f.n * 0.5f - f.u * 0.5f - f.v * 0.5f,
+			f.n * 0.5f + f.u * 0.5f - f.v * 0.5f,
+			f.n * 0.5f + f.u * 0.5f + f.v * 0.5f,
+			f.n * 0.5f - f.u * 0.5f + f.v * 0.5f,
+		};
+		const int order[6] = {0, 1, 2, 0, 2, 3};
+		for (int k : order) {
+			out.push_back({c[k], f.n, white});
+		}
+	}
+	return out;
+}
+
+std::vector<Vertex> buildFloor(float half_size) {
+	const Vec3 up{0.0f, 1.0f, 0.0f};
+	const Vec3 white{1.0f, 1.0f, 1.0f};
+	const float h = half_size;
+	// против часовой стрелки, если смотреть сверху
+	const Vec3 c[4] = {{-h, 0, h}, {h, 0, h}, {h, 0, -h}, {-h, 0, -h}};
+	const int order[6] = {0, 1, 2, 0, 2, 3};
+
+	std::vector<Vertex> out;
+	for (int k : order) {
+		out.push_back({c[k], up, white});
+	}
+	return out;
+}
+
+std::vector<Vertex> coneLines(Vec3 position, Vec3 direction, float angle_deg, float length, Vec3 color) {
+	const Vec3 dir = math::normalize(direction);
+
+	// два вектора, перпендикулярные направлению: они задают плоскость основания конуса
+	Vec3 helper{0.0f, 1.0f, 0.0f};
+	if (std::fabs(dir.y) > 0.99f) {
+		helper = {1.0f, 0.0f, 0.0f};
+	}
+	const Vec3 side = math::normalize(math::cross(dir, helper));
+	const Vec3 up = math::cross(side, dir);
+
+	// радиус основания: tg(угла) * длина
+	const float radius = std::tan(math::radians(angle_deg)) * length;
+	const Vec3 base_center = position + dir * length;
+
+	std::vector<Vertex> out;
+	const int segments = 24;
+	Vec3 prev = base_center + side * radius;
+	for (int i = 1; i <= segments; ++i) {
+		const float a = 2.0f * math::pi * float(i) / float(segments);
+		const Vec3 cur = base_center + (side * std::cos(a) + up * std::sin(a)) * radius;
+		// кусочек окружности основания
+		out.push_back({prev, {}, color});
+		out.push_back({cur, {}, color});
+		// каждый 3-й раз - образующая от вершины конуса до основания
+		if (i % 3 == 0) {
+			out.push_back({position, {}, color});
+			out.push_back({cur, {}, color});
+		}
+		prev = cur;
+	}
+	// ось конуса
+	out.push_back({position, {}, color});
+	out.push_back({base_center, {}, color});
+	return out;
+}
+
 } // namespace geometry

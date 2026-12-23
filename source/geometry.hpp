@@ -84,4 +84,17 @@ math::Vec3 trajectoryTangent(const TrajectoryParams& p, float t);
 // вся траектория в виде отрезков, чтобы нарисовать ее линией
 std::vector<Vertex> trajectoryLines(const TrajectoryParams& p, math::Vec3 color, int segments = 400);
 
+// лабораторная 2: фигуры для сцены с освещением
+
+// единичный куб с центром в нуле (от -0.5 до 0.5), 36 вершин. им рисуем лампочки-маркеры
+std::vector<Vertex> buildCube();
+
+// горизонтальный квадрат "пол" со стороной 2 * half_size в плоскости y = 0, нормаль смотрит вверх
+std::vector<Vertex> buildFloor(float half_size);
+
+// конус прожектора линиями: из точки position по направлению direction, угол при вершине
+// (половина раствора) angle_deg, длина length. нужен, чтобы увидеть, куда светит прожектор
+std::vector<Vertex> coneLines(math::Vec3 position, math::Vec3 direction, float angle_deg,
+                              float length, math::Vec3 color);
+
 } // namespace geometry

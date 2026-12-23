@@ -41,32 +41,67 @@ using math::Vec3;
 
 //  данные, которые улетают в шейдеры
 
-// uniform-буфер кадра (set = 0) - общий для всех объектов: камера, проекция, свет.
-// поля идут кусками по 16 байт (mat4 и vec4), поэтому раскладка в c++ совпадает с std140 в glsl
-struct FrameUniforms {
+// uniform-буфер сцены (set = 0, binding = 0) - общий для всех объектов: камера, проекция и общий свет
+// (рассеянный и направленный). поля идут кусками по 16 байт (mat4 и vec4),
+// поэтому раскладка в c++ совпадает с std140 в glsl
+struct SceneUniforms {
 	Mat4 view;
 	Mat4 projection;
-	float light[4];   // направление на свет + доля фонового света
-	float options[4]; // x - освещение вкл/выкл
+	float camera_pos[4];  // xyz - где стоит камера
+	float dir_light[4];   // xyz - направление НА свет, w - 1: направленный свет включен
+	float dir_color[4];   // rgb - цвет, a - яркость
+	float ambient[4];     // rgb - цвет рассеянного света, a - яркость
+	float counts[4];      // x - сколько точечных, y - сколько прожекторов, z - освещение вкл/выкл
 };
 
-// uniform-буфер объекта (set = 1) - у каждого объекта свой буфер и свой
-// VkDescriptorSet. это и есть доп. задание 6
+// один точечный источник в storage-буфере (set = 0, binding = 1).
+// раскладка std430: два vec4 подряд, как struct PointLight в шейдере
+struct PointLightGpu {
+	float position[4];  // xyz - где стоит
+	float color[4];     // rgb - цвет, a - яркость
+};
+
+// один прожектор в storage-буфере (set = 0, binding = 2)
+struct SpotLightGpu {
+	float position[4];   // xyz - где стоит
+	float direction[4];  // xyz - куда светит
+	float color[4];      // rgb - цвет, a - яркость
+	float cone[4];       // x - косинус внутреннего угла, y - косинус внешнего угла
+};
+
+// uniform-буфер объекта (set = 1) - у каждого объекта свой буфер и свой VkDescriptorSet
 struct ObjectUniforms {
 	Mat4 model;
-	float color[4];   // цвет объекта
-	float params[4];  // x - 1: умножать на цвета вершин, 0: не умножать
+	float color[4];     // альбедо - цвет объекта
+	float specular[4];  // rgb - цвет блика, a - коэффициент блика (shininess)
+	float params[4];    // x - 1: умножать на цвета вершин, 0: не умножать
 };
 
 // push-константа - маленький кусочек данных, который едет прямо в команде отрисовки
 struct DrawConstants {
-	float params[4]; // x - 0: рисуем грани, 1: рисуем линии
+	float params[4]; // x - 0: грани с освещением, 1: линии, 2: просто цветом без освещения (лампочки)
 };
 
 //  состояние сцены - все, что крутится ползунками в интерфейсе
 
 enum class Projection : int { Perspective = 0, Orthographic = 1 };
 enum class Scene : int { Single = 0, PendulumWave = 1 };
+
+// источники света, как их видит интерфейс (в шейдер они уезжают в упакованном виде, см. выше)
+struct PointLight {
+	Vec3 position{0.0f, 2.0f, 0.0f};
+	float color[3] = {1.0f, 1.0f, 1.0f};
+	float intensity = 8.0f;
+};
+
+struct SpotLight {
+	Vec3 position{0.0f, 4.0f, 0.0f};
+	Vec3 direction{0.0f, -1.0f, 0.0f};
+	float color[3] = {1.0f, 1.0f, 1.0f};
+	float intensity = 40.0f;
+	float inner_angle = 15.0f;  // градусы: внутри этого угла свет в полную силу
+	float outer_angle = 25.0f;  // за этим углом света нет, между ними - плавный край
+};
 
 struct State {
 	// доп. задание 1: проекция
@@ -75,10 +110,11 @@ struct State {
 	float near_plane = 0.1f;
 	float far_plane = 100.0f;
 
-	// орбитальная камера - летает по сфере вокруг начала координат
-	float camera_yaw = 35.0f;
-	float camera_pitch = 25.0f;
-	float camera_distance = 8.0f;
+	// свободная камера: стоит в точке и смотрит в сторону (yaw, pitch)
+	Vec3 camera_position{4.2f, 3.4f, 7.3f};
+	float camera_yaw = -30.0f;    // градусы, 0 - смотрим вдоль -z, плюс - поворот вправо
+	float camera_pitch = -22.0f;  // градусы, плюс - смотрим вверх
+	float camera_speed = 4.0f;    // единиц в секунду при ходьбе на wasd
 
 	// форма параллелепипеда
 	geometry::ParallelepipedParams shape;
@@ -105,7 +141,6 @@ struct State {
 	// доп. задания 4 и 5: цвет
 	float color[3] = {1.0f, 1.0f, 1.0f};
 	geometry::ColorMode color_mode = geometry::ColorMode::PositionRGB;
-	bool lighting = true;
 	bool show_edges = true;
 	float background[3] = {0.11f, 0.12f, 0.15f};
 
@@ -119,6 +154,34 @@ struct State {
 	bool pendulum_playing = true;
 	float pendulum_speed = 1.0f;
 	float pendulum_time = 0.0f;
+
+	// лабораторная 2: освещение
+	bool lighting = true;
+	float ambient_color[3] = {1.0f, 1.0f, 1.0f};
+	float ambient_intensity = 0.15f;
+
+	bool dir_enabled = true;
+	float dir_azimuth = 35.0f;    // откуда светит (градусы вокруг оси y)
+	float dir_elevation = 55.0f;  // высота над горизонтом
+	float dir_color[3] = {1.0f, 1.0f, 1.0f};
+	float dir_intensity = 0.45f;
+
+	std::vector<PointLight> point_lights;
+	std::vector<SpotLight> spot_lights;
+	bool orbit_lights = false;        // крутить точечные источники вокруг оси y
+	float light_orbit_angle = 0.0f;   // радианы
+
+	bool show_light_markers = true;   // яркие кубики на месте источников
+	bool show_cones = true;           // конусы прожекторов линиями
+
+	// материал по блинну-фонгу (альбедо - это "Цвет фигуры")
+	float specular_color[3] = {1.0f, 1.0f, 1.0f};
+	float shininess = 48.0f;
+
+	// пол, чтобы было видно, как свет ложится на поверхность
+	bool show_floor = true;
+	float floor_color[3] = {0.55f, 0.57f, 0.62f};
+	float floor_y = -2.0f;
 
 	double last_time = -1.0;
 };
@@ -142,30 +205,47 @@ struct SceneObject {
 };
 
 constexpr int max_pendulums = 24;
-constexpr int object_main = 0;            // параллелепипед из основной сцены
-constexpr int object_world = 1;           // линии в мировых координатах: траектория, нити, перекладина
-constexpr int object_first_pendulum = 2;  // дальше идут маятники
-constexpr int object_count = object_first_pendulum + max_pendulums;
+constexpr int max_point_lights = 16;
+constexpr int max_spot_lights = 16;
+constexpr float floor_half_size = 15.0f;
+constexpr float cone_length = 2.5f;        // длина конуса прожектора на экране
 
-VkDescriptorSetLayout descriptor_set_layout; // один layout на все наборы: и для кадра, и для объектов
+constexpr int object_main = 0;             // параллелепипед из основной сцены
+constexpr int object_world = 1;            // линии в мировых координатах: траектория, нити, перекладина, конусы
+constexpr int object_floor = 2;            // пол
+constexpr int object_first_pendulum = 3;   // дальше идут маятники
+constexpr int object_first_point_marker = object_first_pendulum + max_pendulums;     // кубики точечных источников
+constexpr int object_first_spot_marker = object_first_point_marker + max_point_lights; // кубики прожекторов
+constexpr int object_count = object_first_spot_marker + max_spot_lights;
+
+// доп. задание 1: два набора дескрипторов с разными layout
+VkDescriptorSetLayout scene_set_layout;   // набор 0 - сцена: uniform с камерой + два storage-буфера с источниками
+VkDescriptorSetLayout object_set_layout;  // набор 1 - объект: uniform с матрицей и материалом
 VkDescriptorPool descriptor_pool;
-VkDescriptorSet frame_descriptor_set;
+VkDescriptorSet scene_descriptor_set;
 VkPipelineLayout pipeline_layout;
 VkPipeline pipeline_triangles;
 VkPipeline pipeline_lines;
 
-HostBuffer frame_uniforms;
+HostBuffer scene_uniforms;
+HostBuffer point_lights_buffer;  // storage-буфер: массив точечных источников
+HostBuffer spot_lights_buffer;   // storage-буфер: массив прожекторов
 SceneObject objects[object_count];
 HostBuffer mesh_buffer;
 HostBuffer edges_buffer;
-HostBuffer lines_buffer; // траектория или нити маятников
+HostBuffer floor_buffer;
+HostBuffer cube_buffer;
+HostBuffer lines_buffer; // траектория, нити маятников, конусы прожекторов
 
 uint32_t mesh_vertex_count = 0;
 uint32_t edges_vertex_count = 0;
+uint32_t floor_vertex_count = 0;
+uint32_t cube_vertex_count = 0;
 uint32_t lines_vertex_count = 0;
 
 constexpr int path_segments = 400;
-constexpr int lines_capacity = 2 * path_segments + 2 * (max_pendulums + 1);
+constexpr int cone_vertex_count = 70; // сколько вершин-отрезков уходит на один конус (см. coneLines)
+constexpr int lines_capacity = 2 * path_segments + 2 * (max_pendulums + 1) + max_spot_lights * cone_vertex_count;
 
 // создает буфер через vma в памяти, которую видит процессор, и сразу дает на нее указатель.
 // данных у нас мало и они меняются каждый кадр, поэтому так проще, чем через staging-буфер
@@ -207,6 +287,9 @@ void destroyHostBuffer(HostBuffer& b) {
 // копирует данные в буфер
 void uploadToBuffer(HostBuffer& b, const void* data, VkDeviceSize size) {
 	size = std::min(size, b.capacity);
+	if (size == 0) {
+		return; // например, нет ни одного источника света
+	}
 	std::memcpy(b.mapped, data, size_t(size));
 	// если память не host_coherent, надо сказать gpu, что мы ее поменяли
 	vmaFlushAllocation(graphics::internal::context.allocator, b.allocation, 0, size);
@@ -244,23 +327,25 @@ VkShaderModule loadShader(const char* path) {
 	return module;
 }
 
-// берет набор дескрипторов из пула и направляет его на наш uniform-буфер
-VkDescriptorSet allocateDescriptorSet(const HostBuffer& buffer, VkDeviceSize size) {
-	auto& context = graphics::internal::context;
-
+// берет набор дескрипторов с нужным layout из пула
+VkDescriptorSet allocateDescriptorSet(VkDescriptorSetLayout layout) {
 	const VkDescriptorSetAllocateInfo alloc_info = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
 		.descriptorPool = descriptor_pool,
 		.descriptorSetCount = 1,
-		.pSetLayouts = &descriptor_set_layout,
+		.pSetLayouts = &layout,
 	};
 
 	VkDescriptorSet set = VK_NULL_HANDLE;
-	if (vkAllocateDescriptorSets(context.device, &alloc_info, &set) != VK_SUCCESS) {
+	if (vkAllocateDescriptorSets(graphics::internal::context.device, &alloc_info, &set) != VK_SUCCESS) {
 		std::cerr << "Failed to allocate descriptor set\n";
-		return VK_NULL_HANDLE;
 	}
+	return set;
+}
 
+// направляет одну привязку набора (binding) на буфер. type - uniform или storage
+void writeBufferDescriptor(VkDescriptorSet set, uint32_t binding, VkDescriptorType type,
+						   const HostBuffer& buffer, VkDeviceSize size) {
 	const VkDescriptorBufferInfo buffer_info = {
 		.buffer = buffer.buffer,
 		.offset = 0,
@@ -270,54 +355,82 @@ VkDescriptorSet allocateDescriptorSet(const HostBuffer& buffer, VkDeviceSize siz
 	const VkWriteDescriptorSet write = {
 		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
 		.dstSet = set,
-		.dstBinding = 0,
+		.dstBinding = binding,
 		.descriptorCount = 1,
-		.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+		.descriptorType = type,
 		.pBufferInfo = &buffer_info,
 	};
 
-	vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
-	return set;
+	vkUpdateDescriptorSets(graphics::internal::context.device, 1, &write, 0, nullptr);
 }
 
-// создаем layout, пул и сами наборы дескрипторов: один на кадр и по одному на каждый объект
+// создаем два layout, пул и сами наборы дескрипторов: один на сцену и по одному на каждый объект
 bool createDescriptors() {
 	auto& context = graphics::internal::context;
 
-	// layout: одна привязка - uniform-буфер, который видят оба шейдера.
-	// подходит и для набора кадра (set = 0), и для наборов объектов (set = 1)
-	const VkDescriptorSetLayoutBinding binding = {
+	// layout сцены: 0 - uniform (его видят оба шейдера), 1 и 2 - storage-буферы с источниками
+	// (их читает только фрагментный шейдер, потому что свет считаем там)
+	const VkDescriptorSetLayoutBinding scene_bindings[] = {
+		{
+			.binding = 0,
+			.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+			.descriptorCount = 1,
+			.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+		},
+		{
+			.binding = 1,
+			.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			.descriptorCount = 1,
+			.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+		},
+		{
+			.binding = 2,
+			.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			.descriptorCount = 1,
+			.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+		},
+	};
+
+	const VkDescriptorSetLayoutCreateInfo scene_layout_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+		.bindingCount = 3,
+		.pBindings = scene_bindings,
+	};
+
+	// layout объекта: одна привязка - uniform с матрицей модели и материалом
+	const VkDescriptorSetLayoutBinding object_binding = {
 		.binding = 0,
 		.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
 		.descriptorCount = 1,
 		.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 	};
 
-	const VkDescriptorSetLayoutCreateInfo layout_info = {
+	const VkDescriptorSetLayoutCreateInfo object_layout_info = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
 		.bindingCount = 1,
-		.pBindings = &binding,
+		.pBindings = &object_binding,
 	};
 
-	if (vkCreateDescriptorSetLayout(context.device, &layout_info, nullptr,
-	                                &descriptor_set_layout) != VK_SUCCESS) {
+	if (vkCreateDescriptorSetLayout(context.device, &scene_layout_info, nullptr, &scene_set_layout) != VK_SUCCESS ||
+		vkCreateDescriptorSetLayout(context.device, &object_layout_info, nullptr, &object_set_layout) != VK_SUCCESS) {
 		std::cerr << "Failed to create descriptor set layout\n";
 		return false;
 	}
 
-	// пул: 1 набор на кадр + по набору на каждый объект
+	// пул: 1 набор на сцену + по набору на каждый объект.
+	// uniform-буферов на один больше, чем объектов (еще один у сцены), storage-буферов всего два
 	const uint32_t set_count = 1 + object_count;
 
-	const VkDescriptorPoolSize pool_size = {
-		.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-		.descriptorCount = set_count,
+	const VkDescriptorPoolSize pool_sizes[] = {
+		{.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = set_count},
+		{.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 2},
 	};
 
 	const VkDescriptorPoolCreateInfo pool_info = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
 		.maxSets = set_count,
-		.poolSizeCount = 1,
-		.pPoolSizes = &pool_size,
+		.poolSizeCount = 2,
+		.pPoolSizes = pool_sizes,
 	};
 
 	if (vkCreateDescriptorPool(context.device, &pool_info, nullptr, &descriptor_pool) != VK_SUCCESS) {
@@ -325,16 +438,25 @@ bool createDescriptors() {
 		return false;
 	}
 
-	frame_descriptor_set = allocateDescriptorSet(frame_uniforms, sizeof(FrameUniforms));
-	if (frame_descriptor_set == VK_NULL_HANDLE) {
+	scene_descriptor_set = allocateDescriptorSet(scene_set_layout);
+	if (scene_descriptor_set == VK_NULL_HANDLE) {
 		return false;
 	}
+	writeBufferDescriptor(scene_descriptor_set, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+						  scene_uniforms, sizeof(SceneUniforms));
+	// storage-буферы привязываем целиком (VK_WHOLE_SIZE): сколько источников реально лежит - скажет counts
+	writeBufferDescriptor(scene_descriptor_set, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+						  point_lights_buffer, VK_WHOLE_SIZE);
+	writeBufferDescriptor(scene_descriptor_set, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+						  spot_lights_buffer, VK_WHOLE_SIZE);
 
 	for (SceneObject& object : objects) {
-		object.descriptor_set = allocateDescriptorSet(object.uniforms, sizeof(ObjectUniforms));
+		object.descriptor_set = allocateDescriptorSet(object_set_layout);
 		if (object.descriptor_set == VK_NULL_HANDLE) {
 			return false;
 		}
+		writeBufferDescriptor(object.descriptor_set, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+							  object.uniforms, sizeof(ObjectUniforms));
 	}
 
 	return true;
@@ -480,8 +602,8 @@ bool createPipelines() {
 		.size = sizeof(DrawConstants),
 	};
 
-	// set = 0 - данные кадра, set = 1 - данные объекта (layout у них одинаковый)
-	const VkDescriptorSetLayout set_layouts[] = {descriptor_set_layout, descriptor_set_layout};
+	// set = 0 - данные сцены, set = 1 - данные объекта
+	const VkDescriptorSetLayout set_layouts[] = {scene_set_layout, object_set_layout};
 
 	const VkPipelineLayoutCreateInfo layout_info = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -524,17 +646,54 @@ void rebuildMesh() {
 	state.mesh_dirty = false;
 }
 
+// пол и кубик для лампочек не меняются, поэтому заливаем их один раз при старте
+void uploadStaticMeshes() {
+	const std::vector<geometry::Vertex> floor = geometry::buildFloor(floor_half_size);
+	const std::vector<geometry::Vertex> cube = geometry::buildCube();
+
+	uploadToBuffer(floor_buffer, floor.data(), floor.size() * sizeof(geometry::Vertex));
+	uploadToBuffer(cube_buffer, cube.data(), cube.size() * sizeof(geometry::Vertex));
+
+	floor_vertex_count = uint32_t(floor.size());
+	cube_vertex_count = uint32_t(cube.size());
+}
+
 //  матрицы
 
-// позиция камеры на сфере вокруг центра: азимут, высота, расстояние -> x, y, z
-Vec3 cameraPosition() {
+// камера: куда она смотрит. yaw - поворот вокруг вертикали (0 - смотрим вдоль -z),
+// pitch - наклон вверх/вниз. единичный вектор из сферических координат
+Vec3 cameraForward() {
 	const float yaw = math::radians(state.camera_yaw);
 	const float pitch = math::radians(state.camera_pitch);
 	return Vec3{
-		std::cos(pitch) * std::sin(yaw),
+		std::sin(yaw) * std::cos(pitch),
 		std::sin(pitch),
-		std::cos(pitch) * std::cos(yaw),
-	} * state.camera_distance;
+		-std::cos(yaw) * std::cos(pitch),
+	};
+}
+
+// вправо от камеры (горизонтально, потому что наклона вбок у нас нет)
+Vec3 cameraRight() {
+	return math::normalize(math::cross(cameraForward(), Vec3{0.0f, 1.0f, 0.0f}));
+}
+
+// матрица вида: камера стоит в camera_position и смотрит вперед
+Mat4 viewMatrix() {
+	return math::lookAt(state.camera_position, state.camera_position + cameraForward(), Vec3{0.0f, 1.0f, 0.0f});
+}
+
+// разворачивает камеру так, чтобы центр сцены был ровно по центру кадра.
+// обратная задача к cameraForward: по направлению находим yaw и pitch
+void lookAtCenter() {
+	const Vec3 d = math::normalize(Vec3{0.0f, 0.0f, 0.0f} - state.camera_position);
+	state.camera_yaw = std::atan2(d.x, -d.z) * 180.0f / math::pi;
+	state.camera_pitch = std::clamp(std::asin(d.y) * 180.0f / math::pi, -89.0f, 89.0f);
+}
+
+// ставит камеру в точку и сразу смотрит на центр сцены
+void placeCamera(Vec3 position) {
+	state.camera_position = position;
+	lookAtCenter();
 }
 
 // доп. задание 1: перспективная или ортографическая матрица
@@ -546,7 +705,8 @@ Mat4 projectionMatrix(float aspect) {
 	// размер ортографического окна подбираем так, чтобы в центре сцены масштаб
 	// совпадал с перспективой - тогда при переключении картинка не прыгает.
 	// высота окна = 2 * d * tan(fov / 2)
-	const float half_h = state.camera_distance * std::tan(math::radians(state.fov) * 0.5f);
+	const float distance = std::max(math::length(state.camera_position), 1.0f);
+	const float half_h = distance * std::tan(math::radians(state.fov) * 0.5f);
 	const float half_w = half_h * aspect;
 	return math::orthographic(-half_w, half_w, -half_h, half_h, state.near_plane, state.far_plane);
 }
@@ -619,36 +779,106 @@ Mat4 pendulumMatrix(int i, Vec3& bob_center) {
 	       math::translate({0.0f, -length, 0.0f}) * math::scale({0.2f, 0.2f, 0.2f});
 }
 
-// записывает матрицу и цвет в uniform-буфер объекта
-void writeObject(int index, const Mat4& model, const float color[3], bool use_vertex_colors) {
+// записывает матрицу и материал в uniform-буфер объекта
+void writeObject(int index, const Mat4& model, const float color[3], bool use_vertex_colors,
+				 const float specular[3], float shininess) {
 	ObjectUniforms data{};
 	data.model = model;
 	data.color[0] = color[0];
 	data.color[1] = color[1];
 	data.color[2] = color[2];
 	data.color[3] = 1.0f;
+	data.specular[0] = specular[0];
+	data.specular[1] = specular[1];
+	data.specular[2] = specular[2];
+	data.specular[3] = shininess;
 	data.params[0] = use_vertex_colors ? 1.0f : 0.0f;
 	uploadToBuffer(objects[index].uniforms, &data, sizeof(data));
 }
 
+// направление НА направленный свет из двух углов: азимут (вокруг оси y) и высота над горизонтом
+Vec3 directionToLight() {
+	const float az = math::radians(state.dir_azimuth);
+	const float el = math::radians(state.dir_elevation);
+	return Vec3{std::cos(el) * std::sin(az), std::sin(el), std::cos(el) * std::cos(az)};
+}
+
+// где точечный источник на самом деле: если включено вращение, поворачиваем его вокруг оси y
+Vec3 pointLightPosition(const PointLight& light) {
+	if (!state.orbit_lights) {
+		return light.position;
+	}
+	const float c = std::cos(state.light_orbit_angle);
+	const float s = std::sin(state.light_orbit_angle);
+	return Vec3{light.position.x * c + light.position.z * s, light.position.y,
+				-light.position.x * s + light.position.z * c};
+}
+
+// направление прожектора с защитой: нулевой вектор нормализовать нельзя, тогда светим вниз
+Vec3 spotLightDirection(const SpotLight& light) {
+	const Vec3 d = math::normalize(light.direction);
+	return math::length(d) < 0.5f ? Vec3{0.0f, -1.0f, 0.0f} : d;
+}
+
+// новый источник получает свой оттенок, чтобы их было легко различать
+void pickLightColor(float color[3], size_t index) {
+	const math::Vec3 c = geometry::hsv(std::fmod(float(index) * 0.21f, 1.0f), 0.5f, 1.0f);
+	color[0] = c.x;
+	color[1] = c.y;
+	color[2] = c.z;
+}
+
+// источники по умолчанию: теплая лампа слева, холодная справа и белый прожектор сверху
+void addDefaultLights() {
+	PointLight warm;
+	warm.position = {-3.5f, 1.5f, 2.0f};
+	warm.color[0] = 1.0f; warm.color[1] = 0.6f; warm.color[2] = 0.3f;
+	warm.intensity = 8.0f;
+
+	PointLight cold;
+	cold.position = {3.5f, 1.5f, 3.0f};
+	cold.color[0] = 0.3f; cold.color[1] = 0.5f; cold.color[2] = 1.0f;
+	cold.intensity = 8.0f;
+
+	state.point_lights = {warm, cold};
+	state.spot_lights = {SpotLight{}};
+}
+
 //  интерфейс (imgui)
 
-// мышка и тачпад!! тянем левой кнопкой (одним тапом) - крутим камеру, колесо (или двумя пальцами водим) - приближаем
-void handleMouse() {
+// управление камерой. wasd - ходим, q/e - вниз/вверх, shift - быстрее.
+// мышка и тачпад!! тянем левой кнопкой (одним тапом) - поворачиваем голову, колесо (или двумя пальцами водим) - вперед/назад
+void handleInput(float dt) {
 	ImGuiIO& io = ImGui::GetIO();
+
+	// пока печатаем что-то в окне imgui, клавиши камеру не двигают
+	if (!io.WantCaptureKeyboard) {
+		const Vec3 forward = cameraForward();
+		const Vec3 right = cameraRight();
+		const float step = state.camera_speed * dt * (io.KeyShift ? 3.0f : 1.0f);
+
+		if (ImGui::IsKeyDown(ImGuiKey_W)) state.camera_position = state.camera_position + forward * step;
+		if (ImGui::IsKeyDown(ImGuiKey_S)) state.camera_position = state.camera_position - forward * step;
+		if (ImGui::IsKeyDown(ImGuiKey_D)) state.camera_position = state.camera_position + right * step;
+		if (ImGui::IsKeyDown(ImGuiKey_A)) state.camera_position = state.camera_position - right * step;
+		if (ImGui::IsKeyDown(ImGuiKey_E)) state.camera_position.y += step;
+		if (ImGui::IsKeyDown(ImGuiKey_Q)) state.camera_position.y -= step;
+	}
+
 	if (io.WantCaptureMouse) {
 		return; // мышь над окном imgui - камеру не трогаем
 	}
 
 	if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
-		state.camera_yaw -= io.MouseDelta.x * 0.4f;
+		state.camera_yaw += io.MouseDelta.x * 0.25f;
 		if (state.camera_yaw > 180.0f) state.camera_yaw -= 360.0f;
 		if (state.camera_yaw < -180.0f) state.camera_yaw += 360.0f;
-		state.camera_pitch = std::clamp(state.camera_pitch + io.MouseDelta.y * 0.4f, -89.0f, 89.0f);
+		// мышь вниз - смотрим вниз
+		state.camera_pitch = std::clamp(state.camera_pitch - io.MouseDelta.y * 0.25f, -89.0f, 89.0f);
 	}
 
 	if (io.MouseWheel != 0.0f) {
-		state.camera_distance = std::clamp(state.camera_distance * std::pow(0.9f, io.MouseWheel), 2.0f, 50.0f);
+		state.camera_position = state.camera_position + cameraForward() * (io.MouseWheel * 0.5f);
 	}
 }
 
@@ -659,7 +889,8 @@ void drawInterface() {
 	ImGui::SetNextWindowSize(ImVec2(400, ImGui::GetIO().DisplaySize.y - 20.0f), ImGuiCond_FirstUseEver);
 	ImGui::Begin("Параметры");
 
-	ImGui::TextDisabled("ЛКМ по сцене — вращать камеру, колесо — масштаб");
+	ImGui::TextDisabled("ЛКМ по сцене — повернуть камеру, WASD — ходить, Q/E — вниз/вверх,");
+	ImGui::TextDisabled("Shift — быстрее, колесо — вперёд/назад");
 
 	int scene = int(state.scene);
 	ImGui::RadioButton("Один параллелепипед", &scene, int(Scene::Single));
@@ -669,25 +900,32 @@ void drawInterface() {
 		state.scene = Scene(scene);
 		if (state.scene == Scene::PendulumWave) {
 			state.pendulum_time = 0.0f; // начинаем с ровной линии
-			state.camera_yaw = 25.0f;
-			state.camera_pitch = 20.0f;
-			state.camera_distance = 10.0f;
+			placeCamera({4.0f, 3.4f, 8.5f});
 		}
 	}
 	const bool pendulums = state.scene == Scene::PendulumWave;
 
-	//доп. задание 1: проекция
-	if (ImGui::CollapsingHeader("Проекция", ImGuiTreeNodeFlags_DefaultOpen)) {
+	// камера: позиция, поворот, угол обзора
+	if (ImGui::CollapsingHeader("Камера", ImGuiTreeNodeFlags_DefaultOpen)) {
 		int p = int(state.projection);
 		ImGui::RadioButton("Перспективная", &p, int(Projection::Perspective));
 		ImGui::SameLine();
 		ImGui::RadioButton("Ортографическая", &p, int(Projection::Orthographic));
 		state.projection = Projection(p);
 
+		ImGui::DragFloat3("Позиция##camera", &state.camera_position.x, 0.05f, -50.0f, 50.0f, "%.2f");
+		ImGui::SliderFloat("Рысканье (yaw)", &state.camera_yaw, -180.0f, 180.0f, "%.0f°");
+		ImGui::SliderFloat("Тангаж (pitch)", &state.camera_pitch, -89.0f, 89.0f, "%.0f°");
 		ImGui::SliderFloat("Угол обзора", &state.fov, 20.0f, 120.0f, "%.0f°");
-		ImGui::SliderFloat("Расстояние", &state.camera_distance, 2.0f, 50.0f, "%.1f");
-		ImGui::SliderFloat("Азимут", &state.camera_yaw, -180.0f, 180.0f, "%.0f°");
-		ImGui::SliderFloat("Высота", &state.camera_pitch, -89.0f, 89.0f, "%.0f°");
+		ImGui::SliderFloat("Скорость ходьбы", &state.camera_speed, 0.5f, 15.0f, "%.1f");
+
+		if (ImGui::Button("Смотреть на центр")) {
+			lookAtCenter();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Сбросить камеру")) {
+			placeCamera({4.2f, 3.4f, 7.3f});
+		}
 	}
 
 	// форма параллелепипеда
@@ -745,18 +983,15 @@ void drawInterface() {
 		ImGui::ProgressBar(state.pendulum_time / state.pendulum_cycle, ImVec2(-1, 0), progress);
 
 		if (ImGui::Button("Вид сверху")) {
-			state.camera_yaw = 0.0f;
-			state.camera_pitch = 89.0f;
+			placeCamera({0.0f, 12.0f, 0.5f});
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Вид сбоку")) {
-			state.camera_yaw = 90.0f;
-			state.camera_pitch = 5.0f;
+			placeCamera({12.0f, 0.5f, 0.0f});
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Вид 3/4")) {
-			state.camera_yaw = 25.0f;
-			state.camera_pitch = 20.0f;
+			placeCamera({4.0f, 3.4f, 8.5f});
 		}
 	}
 
@@ -825,7 +1060,7 @@ void drawInterface() {
 
 	//доп. задания 4 и 5: цвет
 	if (ImGui::CollapsingHeader("Цвет", ImGuiTreeNodeFlags_DefaultOpen)) {
-		ImGui::ColorEdit3("Цвет фигуры", state.color);
+		ImGui::ColorEdit3("Цвет фигуры (альбедо)", state.color);
 
 		const char* modes[] = {"Координаты XYZ → RGB", "Градиент по высоте", "Оттенок вершины", "Без окраски (белый)"};
 		int mode = int(state.color_mode);
@@ -835,10 +1070,115 @@ void drawInterface() {
 		}
 		ImGui::TextDisabled("Итоговый цвет = цвет фигуры × цвет вершины");
 
-		ImGui::Checkbox("Освещение", &state.lighting);
-		ImGui::SameLine();
 		ImGui::Checkbox("Рёбра", &state.show_edges);
 		ImGui::ColorEdit3("Фон", state.background);
+	}
+
+	// лабораторная 2: свет
+	if (ImGui::CollapsingHeader("Свет", ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::Checkbox("Освещение", &state.lighting);
+
+		ImGui::SeparatorText("Рассеянный свет (ambient)");
+		ImGui::ColorEdit3("Цвет##ambient", state.ambient_color);
+		ImGui::SliderFloat("Яркость##ambient", &state.ambient_intensity, 0.0f, 1.0f, "%.2f");
+
+		ImGui::SeparatorText("Направленный свет");
+		ImGui::Checkbox("Включен##dir", &state.dir_enabled);
+		ImGui::SliderFloat("Азимут##dir", &state.dir_azimuth, -180.0f, 180.0f, "%.0f°");
+		ImGui::SliderFloat("Высота##dir", &state.dir_elevation, -90.0f, 90.0f, "%.0f°");
+		ImGui::ColorEdit3("Цвет##dir", state.dir_color);
+		ImGui::SliderFloat("Яркость##dir", &state.dir_intensity, 0.0f, 3.0f, "%.2f");
+
+		ImGui::SeparatorText("Показ источников");
+		ImGui::Checkbox("Лампочки", &state.show_light_markers);
+		ImGui::SameLine();
+		ImGui::Checkbox("Конусы прожекторов", &state.show_cones);
+		ImGui::Checkbox("Вращать точечные источники вокруг центра", &state.orbit_lights);
+	}
+
+	// точечные источники: добавление, удаление и параметры каждого
+	if (ImGui::CollapsingHeader("Точечные источники")) {
+		ImGui::Text("Источников: %d из %d", int(state.point_lights.size()), max_point_lights);
+		if (int(state.point_lights.size()) < max_point_lights) {
+			ImGui::SameLine();
+			if (ImGui::Button("Добавить##point")) {
+				PointLight light;
+				pickLightColor(light.color, state.point_lights.size());
+				state.point_lights.push_back(light);
+			}
+		}
+
+		int to_remove = -1;
+		for (int i = 0; i < int(state.point_lights.size()); ++i) {
+			PointLight& light = state.point_lights[i];
+			ImGui::PushID(i); // одинаковые подписи у разных источников не конфликтуют
+			if (ImGui::TreeNodeEx("point", ImGuiTreeNodeFlags_DefaultOpen, "Источник %d", i + 1)) {
+				ImGui::DragFloat3("Позиция", &light.position.x, 0.05f, -20.0f, 20.0f, "%.2f");
+				ImGui::ColorEdit3("Цвет", light.color);
+				ImGui::DragFloat("Яркость", &light.intensity, 0.1f, 0.0f, 500.0f, "%.1f");
+				if (ImGui::Button("Удалить")) {
+					to_remove = i;
+				}
+				ImGui::TreePop();
+			}
+			ImGui::PopID();
+		}
+		if (to_remove >= 0) {
+			state.point_lights.erase(state.point_lights.begin() + to_remove);
+		}
+	}
+
+	// прожекторы
+	if (ImGui::CollapsingHeader("Прожекторы")) {
+		ImGui::Text("Прожекторов: %d из %d", int(state.spot_lights.size()), max_spot_lights);
+		if (int(state.spot_lights.size()) < max_spot_lights) {
+			ImGui::SameLine();
+			if (ImGui::Button("Добавить##spot")) {
+				SpotLight light;
+				pickLightColor(light.color, state.spot_lights.size() + 3);
+				state.spot_lights.push_back(light);
+			}
+		}
+
+		int to_remove = -1;
+		for (int i = 0; i < int(state.spot_lights.size()); ++i) {
+			SpotLight& light = state.spot_lights[i];
+			ImGui::PushID(1000 + i);
+			if (ImGui::TreeNodeEx("spot", ImGuiTreeNodeFlags_DefaultOpen, "Прожектор %d", i + 1)) {
+				ImGui::DragFloat3("Позиция", &light.position.x, 0.05f, -20.0f, 20.0f, "%.2f");
+				ImGui::DragFloat3("Направление", &light.direction.x, 0.01f, -1.0f, 1.0f, "%.2f");
+				if (ImGui::Button("Навести на центр")) {
+					light.direction = Vec3{0.0f, 0.0f, 0.0f} - light.position;
+				}
+				ImGui::ColorEdit3("Цвет", light.color);
+				ImGui::DragFloat("Яркость", &light.intensity, 0.2f, 0.0f, 1000.0f, "%.1f");
+
+				// внутренний угол не может быть больше внешнего
+				ImGui::SliderFloat("Внешний угол", &light.outer_angle, 1.0f, 80.0f, "%.0f°");
+				ImGui::SliderFloat("Внутренний угол", &light.inner_angle, 0.0f, light.outer_angle, "%.0f°");
+				light.inner_angle = std::min(light.inner_angle, light.outer_angle);
+
+				if (ImGui::Button("Удалить")) {
+					to_remove = i;
+				}
+				ImGui::TreePop();
+			}
+			ImGui::PopID();
+		}
+		if (to_remove >= 0) {
+			state.spot_lights.erase(state.spot_lights.begin() + to_remove);
+		}
+	}
+
+	// материал по блинну-фонгу: альбедо задается в разделе "Цвет" (цвет фигуры)
+	if (ImGui::CollapsingHeader("Материал и пол")) {
+		ImGui::ColorEdit3("Цвет блика", state.specular_color);
+		ImGui::SliderFloat("Коэффициент блика", &state.shininess, 1.0f, 256.0f, "%.0f");
+
+		ImGui::SeparatorText("Пол");
+		ImGui::Checkbox("Показывать пол", &state.show_floor);
+		ImGui::ColorEdit3("Цвет пола", state.floor_color);
+		ImGui::SliderFloat("Высота пола", &state.floor_y, -6.0f, 0.0f, "%.1f");
 	}
 
 	ImGui::Separator();
@@ -860,10 +1200,16 @@ bool initialize() {
 	ImGui::GetStyle().FrameRounding = 3.0f;
 	ImGui::GetStyle().WindowRounding = 5.0f;
 
-	if (!createHostBuffer(sizeof(FrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, frame_uniforms) ||
-	    !createHostBuffer(64 * sizeof(geometry::Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, mesh_buffer) ||
-	    !createHostBuffer(64 * sizeof(geometry::Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, edges_buffer) ||
-	    !createHostBuffer(lines_capacity * sizeof(geometry::Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, lines_buffer)) {
+	constexpr VkBufferUsageFlags vertex = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+
+	if (!createHostBuffer(sizeof(SceneUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, scene_uniforms) ||
+		!createHostBuffer(max_point_lights * sizeof(PointLightGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, point_lights_buffer) ||
+		!createHostBuffer(max_spot_lights * sizeof(SpotLightGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, spot_lights_buffer) ||
+		!createHostBuffer(64 * sizeof(geometry::Vertex), vertex, mesh_buffer) ||
+		!createHostBuffer(64 * sizeof(geometry::Vertex), vertex, edges_buffer) ||
+		!createHostBuffer(64 * sizeof(geometry::Vertex), vertex, floor_buffer) ||
+		!createHostBuffer(64 * sizeof(geometry::Vertex), vertex, cube_buffer) ||
+		!createHostBuffer(lines_capacity * sizeof(geometry::Vertex), vertex, lines_buffer)) {
 		return false;
 	}
 
@@ -877,7 +1223,9 @@ bool initialize() {
 		return false;
 	}
 
+	addDefaultLights();
 	rebuildMesh();
+	uploadStaticMeshes();
 	return true;
 }
 
@@ -890,15 +1238,20 @@ void shutdown() {
 	vkDestroyPipeline(context.device, pipeline_triangles, nullptr);
 	vkDestroyPipelineLayout(context.device, pipeline_layout, nullptr);
 	vkDestroyDescriptorPool(context.device, descriptor_pool, nullptr); // наборы удаляются вместе с пулом
-	vkDestroyDescriptorSetLayout(context.device, descriptor_set_layout, nullptr);
+	vkDestroyDescriptorSetLayout(context.device, object_set_layout, nullptr);
+	vkDestroyDescriptorSetLayout(context.device, scene_set_layout, nullptr);
 
 	for (SceneObject& object : objects) {
 		destroyHostBuffer(object.uniforms);
 	}
 	destroyHostBuffer(lines_buffer);
+	destroyHostBuffer(cube_buffer);
+	destroyHostBuffer(floor_buffer);
 	destroyHostBuffer(edges_buffer);
 	destroyHostBuffer(mesh_buffer);
-	destroyHostBuffer(frame_uniforms);
+	destroyHostBuffer(spot_lights_buffer);
+	destroyHostBuffer(point_lights_buffer);
+	destroyHostBuffer(scene_uniforms);
 }
 
 // каждый кадр перед отрисовкой: двигаем время и рисуем интерфейс
@@ -916,7 +1269,12 @@ void update(double time) {
 		state.pendulum_time = std::fmod(state.pendulum_time + dt * state.pendulum_speed, state.pendulum_cycle);
 	}
 
-	handleMouse();
+	// источники, которые крутятся вокруг центра, делают оборот примерно за 12 секунд
+	if (state.orbit_lights) {
+		state.light_orbit_angle = std::fmod(state.light_orbit_angle + dt * 0.5f, 2.0f * math::pi);
+	}
+
+	handleInput(dt);
 	drawInterface();
 }
 
@@ -935,12 +1293,14 @@ void render(const graphics::internal::FrameData& fd) {
 
 	const bool pendulums = state.scene == Scene::PendulumWave;
 	const float white[3] = {1.0f, 1.0f, 1.0f};
+	const float no_specular[3] = {0.0f, 0.0f, 0.0f};
+	const float floor_specular[3] = {0.2f, 0.2f, 0.2f};
 
 	//1. данные объектов
 	std::vector<geometry::Vertex> lines; // линии в мировых координатах
 
 	if (!pendulums) {
-		writeObject(object_main, modelMatrix(), state.color, true);
+		writeObject(object_main, modelMatrix(), state.color, true, state.specular_color, state.shininess);
 
 		if (state.show_path && state.move_along_path) {
 			lines = geometry::trajectoryLines(state.trajectory, Vec3{0.95f, 0.85f, 0.35f}, path_segments);
@@ -962,7 +1322,7 @@ void render(const graphics::internal::FrameData& fd) {
 			// радуга, умноженная на цвет из интерфейса
 			const Vec3 rainbow = geometry::hsv(float(i) / float(state.pendulum_count), 0.7f, 1.0f);
 			const float color[3] = {rainbow.x * state.color[0], rainbow.y * state.color[1], rainbow.z * state.color[2]};
-			writeObject(object_first_pendulum + i, model, color, false);
+			writeObject(object_first_pendulum + i, model, color, false, state.specular_color, state.shininess);
 
 			// нить от точки подвеса до грузика
 			lines.push_back({pendulumPivot(i), {}, string_color});
@@ -970,26 +1330,97 @@ void render(const graphics::internal::FrameData& fd) {
 		}
 	}
 
-	writeObject(object_world, Mat4::identity(), white, true);
+	// пол
+	writeObject(object_floor, math::translate({0.0f, state.floor_y, 0.0f}), state.floor_color, false,
+				floor_specular, 16.0f);
+
+	//2. источники света -> storage-буферы
+	std::vector<PointLightGpu> points;
+	for (int i = 0; i < int(state.point_lights.size()); ++i) {
+		const PointLight& light = state.point_lights[i];
+		const Vec3 pos = pointLightPosition(light);
+
+		PointLightGpu gpu{};
+		gpu.position[0] = pos.x;
+		gpu.position[1] = pos.y;
+		gpu.position[2] = pos.z;
+		gpu.color[0] = light.color[0];
+		gpu.color[1] = light.color[1];
+		gpu.color[2] = light.color[2];
+		gpu.color[3] = light.intensity;
+		points.push_back(gpu);
+
+		// лампочка: кубик цвета источника (в шейдере рисуется без освещения)
+		writeObject(object_first_point_marker + i, math::translate(pos) * math::scale({0.18f, 0.18f, 0.18f}),
+					light.color, false, no_specular, 1.0f);
+	}
+
+	std::vector<SpotLightGpu> spots;
+	for (int i = 0; i < int(state.spot_lights.size()); ++i) {
+		const SpotLight& light = state.spot_lights[i];
+		const Vec3 dir = spotLightDirection(light);
+
+		SpotLightGpu gpu{};
+		gpu.position[0] = light.position.x;
+		gpu.position[1] = light.position.y;
+		gpu.position[2] = light.position.z;
+		gpu.direction[0] = dir.x;
+		gpu.direction[1] = dir.y;
+		gpu.direction[2] = dir.z;
+		gpu.color[0] = light.color[0];
+		gpu.color[1] = light.color[1];
+		gpu.color[2] = light.color[2];
+		gpu.color[3] = light.intensity;
+		// в шейдере сравниваем не углы, а их косинусы - так не нужен acos для каждого пикселя
+		gpu.cone[0] = std::cos(math::radians(light.inner_angle));
+		gpu.cone[1] = std::cos(math::radians(light.outer_angle));
+		spots.push_back(gpu);
+
+		writeObject(object_first_spot_marker + i, math::translate(light.position) * math::scale({0.24f, 0.24f, 0.24f}),
+					light.color, false, no_specular, 1.0f);
+
+		// конус белыми линиями: вершина в прожекторе, угол при вершине = внешний угол
+		if (state.show_cones) {
+			const std::vector<geometry::Vertex> cone =
+				geometry::coneLines(light.position, dir, light.outer_angle, cone_length, Vec3{1.0f, 1.0f, 1.0f});
+			lines.insert(lines.end(), cone.begin(), cone.end());
+		}
+	}
+
+	uploadToBuffer(point_lights_buffer, points.data(), points.size() * sizeof(PointLightGpu));
+	uploadToBuffer(spot_lights_buffer, spots.data(), spots.size() * sizeof(SpotLightGpu));
+
+	writeObject(object_world, Mat4::identity(), white, true, no_specular, 1.0f);
 	uploadToBuffer(lines_buffer, lines.data(), lines.size() * sizeof(geometry::Vertex));
 	lines_vertex_count = uint32_t(lines.size());
 
-	//2. данные кадра (камера, проекция, свет)
+	//3. данные сцены (камера, проекция, общий свет)
 	const VkExtent2D extent = context.swapchain_extent;
 	const float aspect = float(extent.width) / float(std::max(extent.height, 1u));
 
-	FrameUniforms frame{};
-	frame.view = math::lookAt(cameraPosition(), Vec3{0.0f, 0.0f, 0.0f}, Vec3{0.0f, 1.0f, 0.0f});
-	frame.projection = projectionMatrix(aspect);
-	const Vec3 light = math::normalize(Vec3{0.5f, 0.9f, 0.7f});
-	frame.light[0] = light.x;
-	frame.light[1] = light.y;
-	frame.light[2] = light.z;
-	frame.light[3] = 0.45f;
-	frame.options[0] = state.lighting ? 1.0f : 0.0f;
-	uploadToBuffer(frame_uniforms, &frame, sizeof(frame));
+	SceneUniforms scene{};
+	scene.view = viewMatrix();
+	scene.projection = projectionMatrix(aspect);
+	scene.camera_pos[0] = state.camera_position.x;
+	scene.camera_pos[1] = state.camera_position.y;
+	scene.camera_pos[2] = state.camera_position.z;
+	const Vec3 to_light = directionToLight();
+	scene.dir_light[0] = to_light.x;
+	scene.dir_light[1] = to_light.y;
+	scene.dir_light[2] = to_light.z;
+	scene.dir_light[3] = state.dir_enabled ? 1.0f : 0.0f;
+	for (int k = 0; k < 3; ++k) {
+		scene.dir_color[k] = state.dir_color[k];
+		scene.ambient[k] = state.ambient_color[k];
+	}
+	scene.dir_color[3] = state.dir_intensity;
+	scene.ambient[3] = state.ambient_intensity;
+	scene.counts[0] = float(points.size());
+	scene.counts[1] = float(spots.size());
+	scene.counts[2] = state.lighting ? 1.0f : 0.0f;
+	uploadToBuffer(scene_uniforms, &scene, sizeof(scene));
 
-	//3. записываем команды в командный буфер
+	//4. записываем команды в командный буфер
 	const VkCommandBuffer cmd = fd.command_buffer;
 
 	const VkCommandBufferBeginInfo begin = {
@@ -1035,20 +1466,46 @@ void render(const graphics::internal::FrameData& fd) {
 		drawn.push_back(object_main);
 	}
 
-	// набор 0 (данные кадра) привязываем один раз - он общий для всех
+	// набор 0 (данные сцены и источники света) привязываем один раз - он общий для всех
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_triangles);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout,
-	                        0, 1, &frame_descriptor_set, 0, nullptr);
+							0, 1, &scene_descriptor_set, 0, nullptr);
 
-	// грани: сетка одна и та же, но перед каждым объектом привязываем его набор 1
+	// грани с освещением: сетка одна и та же, но перед каждым объектом привязываем его набор 1
 	DrawConstants dc{};
 	dc.params[0] = 0.0f;
 	vkCmdPushConstants(cmd, pipeline_layout, stages, 0, sizeof(dc), &dc);
 	vkCmdBindVertexBuffers(cmd, 0, 1, &mesh_buffer.buffer, &offset);
 	for (int index : drawn) {
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout,
-		                        1, 1, &objects[index].descriptor_set, 0, nullptr);
+								1, 1, &objects[index].descriptor_set, 0, nullptr);
 		vkCmdDraw(cmd, mesh_vertex_count, 1, 0, 0);
+	}
+
+	// пол
+	if (state.show_floor) {
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout,
+								1, 1, &objects[object_floor].descriptor_set, 0, nullptr);
+		vkCmdBindVertexBuffers(cmd, 0, 1, &floor_buffer.buffer, &offset);
+		vkCmdDraw(cmd, floor_vertex_count, 1, 0, 0);
+	}
+
+	// лампочки: тот же пайплайн, но режим 2 - красим постоянным цветом, без блинна-фонга
+	if (state.show_light_markers) {
+		dc.params[0] = 2.0f;
+		vkCmdPushConstants(cmd, pipeline_layout, stages, 0, sizeof(dc), &dc);
+		vkCmdBindVertexBuffers(cmd, 0, 1, &cube_buffer.buffer, &offset);
+
+		for (int i = 0; i < int(points.size()); ++i) {
+			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 1, 1,
+									&objects[object_first_point_marker + i].descriptor_set, 0, nullptr);
+			vkCmdDraw(cmd, cube_vertex_count, 1, 0, 0);
+		}
+		for (int i = 0; i < int(spots.size()); ++i) {
+			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 1, 1,
+									&objects[object_first_spot_marker + i].descriptor_set, 0, nullptr);
+			vkCmdDraw(cmd, cube_vertex_count, 1, 0, 0);
+		}
 	}
 
 	// линии (layout тот же, поэтому привязанные наборы никуда не деваются)
@@ -1060,14 +1517,14 @@ void render(const graphics::internal::FrameData& fd) {
 		vkCmdBindVertexBuffers(cmd, 0, 1, &edges_buffer.buffer, &offset);
 		for (int index : drawn) {
 			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout,
-			                        1, 1, &objects[index].descriptor_set, 0, nullptr);
+									1, 1, &objects[index].descriptor_set, 0, nullptr);
 			vkCmdDraw(cmd, edges_vertex_count, 1, 0, 0);
 		}
 	}
 
 	if (lines_vertex_count > 0) {
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout,
-		                        1, 1, &objects[object_world].descriptor_set, 0, nullptr);
+								1, 1, &objects[object_world].descriptor_set, 0, nullptr);
 		vkCmdBindVertexBuffers(cmd, 0, 1, &lines_buffer.buffer, &offset);
 		vkCmdDraw(cmd, lines_vertex_count, 1, 0, 0);
 	}
